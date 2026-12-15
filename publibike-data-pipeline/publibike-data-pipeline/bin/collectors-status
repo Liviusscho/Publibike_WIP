@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# collectors-status – Ueberblick: Dienste, letzte Daten, Speicher, Backups
+COLLECTORS_ROOT="${COLLECTORS_ROOT:-/srv/collectors}"
+BACKUP_ROOT="${BACKUP_ROOT:-/srv/backups}"
+
+b() { printf '\033[1m%s\033[0m\n' "$*"; }
+# Datenbanken als User "collector" lesen (WAL-Dateien gehoeren ihm)
+if [[ "$(id -un)" == "collector" || $EUID -eq 0 ]]; then SQL=(sqlite3)
+else SQL=(sudo -n -u collector sqlite3); fi
+
+b "Dienste"
+systemctl list-units --all --no-legend --plain 'collector@*' 2>/dev/null \
+  | awk '{printf "  %-32s %-8s %s\n", $1, $3, $4}'
+[[ -z "$(systemctl list-units --all --no-legend 'collector@*' 2>/dev/null)" ]] && echo "  (keine)"
+
+echo; b "Daten je Sammler"
+for dir in "$COLLECTORS_ROOT"/*/; do
+  name=$(basename "$dir"); data="$dir/data"
+  [[ -d "$data" ]] || continue
+  size=$(du -sh "$data" 2>/dev/null | cut -f1)
+  newest=$(ls -t "$data"/*.sqlite "$data"/*.db 2>/dev/null | head -1)
+  extra=""
+  if [[ -n "$newest" ]]; then
+    # Alter des letzten Snapshots, falls die Tabelle "snapshots" existiert
+    last=$("${SQL[@]}" -readonly "$newest" "SELECT MAX(fetched_at) FROM snapshots;" 2>/dev/null)
+    if [[ -n "$last" ]]; then
+      age=$(( ($(date +%s) - last) / 60 ))
+      flag=""; (( age > 15 )) && flag="  <-- ACHTUNG, laenger als 15 Min. kein Snapshot"
+      extra="letzter Snapshot vor ${age} Min.$flag"
+    else
+      extra="zuletzt geaendert: $(date -r "$newest" '+%F %T')"
+    fi
+  fi
+  printf '  %-12s %6s   %s\n' "$name" "${size:-0}" "$extra"
+done
+
+echo; b "Speicherplatz"
+df -h "$COLLECTORS_ROOT" | awk 'NR==2 {printf "  %s belegt von %s (%s), frei: %s\n", $3, $2, $5, $4}'
+
+echo; b "Backup"
+if [[ -L "$BACKUP_ROOT/latest" ]]; then
+  echo "  letzter Stand: $(basename "$(readlink "$BACKUP_ROOT/latest")"), gesamt $(du -sh "$BACKUP_ROOT" | cut -f1)"
+else
+  echo "  noch kein Backup gelaufen (taeglich 03:15, sofort: sudo collectors-backup)"
+fi
+systemctl list-timers --no-legend collectors-backup.timer 2>/dev/null | awk '{print "  naechster Lauf: " $1, $2, $3}'

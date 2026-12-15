@@ -1,0 +1,3 @@
+# Python-Pakete dieses Sammlers, z. B.:
+# atproto
+# httpx

@@ -1,0 +1,9 @@
+[Unit]
+Description=Backup aller Sammler-Datenbanken
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/collectors-backup
+Nice=10
+IOSchedulingClass=idle

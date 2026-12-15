@@ -1,0 +1,34 @@
+# Vorlage fuer alle Datensammler: collector@<name>.service
+# Startet /srv/collectors/<name>/run.sh als User "collector",
+# Konfiguration/Secrets aus /etc/collectors/<name>.env
+[Unit]
+Description=Datensammler %i
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=collector
+Group=collector
+WorkingDirectory=/srv/collectors/%i
+EnvironmentFile=-/etc/collectors/%i.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/srv/collectors/%i/run.sh
+Restart=always
+RestartSec=30
+# Exit-Code 2 = Konfigurationsfehler (z. B. fehlende E-Mail/Token): nicht endlos neu starten
+RestartPreventExitStatus=2
+UMask=0027
+
+# Absicherung: Der Dienst darf nur in seinen eigenen Ordner schreiben
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ReadWritePaths=/srv/collectors/%i
+
+[Install]
+WantedBy=multi-user.target

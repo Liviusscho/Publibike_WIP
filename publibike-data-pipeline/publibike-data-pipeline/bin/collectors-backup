@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  collectors-backup – sichert alle SQLite-Datenbanken der Sammler
+#
+#  Logik (haelt den Speicher begrenzt, auch wenn die Daten wachsen):
+#    * aktive Dateien (in den letzten 2 Tagen geaendert)
+#        -> taegliche Kopie in  $BACKUP_ROOT/daily/JJJJ-MM-TT/<sammler>/
+#           die letzten $KEEP_DAYS Tage bleiben erhalten
+#    * abgeschlossene Dateien (z. B. vergangene Monate)
+#        -> einmalig nach  $BACKUP_ROOT/archive/<sammler>/
+#    * Offsite (optional): existiert ein rclone-Remote "offsite",
+#        werden archive/ und der neueste Tagesstand dorthin gespiegelt.
+#
+#  Die Kopie entsteht mit "sqlite3 .backup" – konsistent, auch waehrend
+#  der Sammler weiter schreibt. Komprimierung mit zstd.
+# =============================================================================
+set -euo pipefail
+
+COLLECTORS_ROOT="${COLLECTORS_ROOT:-/srv/collectors}"
+BACKUP_ROOT="${BACKUP_ROOT:-/srv/backups}"
+KEEP_DAYS="${KEEP_DAYS:-7}"
+ACTIVE_MINUTES="${ACTIVE_MINUTES:-2880}"   # 2 Tage
+OFFSITE_REMOTE="${OFFSITE_REMOTE:-offsite}"
+OFFSITE_PATH="${OFFSITE_PATH:-collectors-backup}"
+
+DAY="$(date +%F)"
+DAILY="$BACKUP_ROOT/daily/$DAY"
+ARCHIVE="$BACKUP_ROOT/archive"
+mkdir -p "$DAILY" "$ARCHIVE"
+
+log() { echo "$(date '+%F %T') $*"; }
+
+backup_db() {  # $1 = Quelle, $2 = Ziel (.zst)
+  local src="$1" dst="$2" tmp
+  mkdir -p "$(dirname "$dst")"
+  tmp="$(mktemp "$(dirname "$dst")/.tmp.XXXXXX")"
+  sqlite3 "$src" ".timeout 60000" ".backup '$tmp'"
+  if [[ "$(sqlite3 "$tmp" 'PRAGMA quick_check;')" != "ok" ]]; then
+    rm -f "$tmp"; log "FEHLER: Kopie von $src ist beschaedigt"; return 1
+  fi
+  zstd -q -f -T0 -10 --rm "$tmp" -o "$dst"
+}
+
+n_active=0; n_archived=0; n_err=0
+shopt -s nullglob
+for db in "$COLLECTORS_ROOT"/*/data/*.sqlite "$COLLECTORS_ROOT"/*/data/*.db; do
+  collector="$(basename "$(dirname "$(dirname "$db")")")"
+  file="$(basename "$db")"
+  # Geaendert = Hauptdatei oder WAL-Datei juenger als ACTIVE_MINUTES
+  if [[ -n "$(find "$db" "$db-wal" -maxdepth 0 -mmin -"$ACTIVE_MINUTES" 2>/dev/null)" ]]; then
+    if backup_db "$db" "$DAILY/$collector/$file.zst"; then n_active=$((n_active+1)); else n_err=$((n_err+1)); fi
+  else
+    target="$ARCHIVE/$collector/$file.zst"
+    if [[ ! -f "$target" || "$db" -nt "$target" ]]; then
+      if backup_db "$db" "$target"; then n_archived=$((n_archived+1)); else n_err=$((n_err+1)); fi
+    fi
+  fi
+done
+
+# Alte Tagesstaende loeschen
+find "$BACKUP_ROOT/daily" -mindepth 1 -maxdepth 1 -type d -mtime +"$KEEP_DAYS" -exec rm -rf {} +
+ln -sfn "$DAILY" "$BACKUP_ROOT/latest"
+
+# Admin (Gruppe collector) darf Backups lesen, z. B. zum Herunterladen
+if id collector &>/dev/null; then
+  chown -R collector:collector "$BACKUP_ROOT" 2>/dev/null || true
+  chmod -R g+rX "$BACKUP_ROOT" 2>/dev/null || true
+fi
+
+log "Backup: $n_active aktive, $n_archived archivierte Datei(en), $n_err Fehler -> $BACKUP_ROOT"
+
+# Offsite-Kopie, falls ein rclone-Remote eingerichtet ist
+if command -v rclone >/dev/null && rclone listremotes 2>/dev/null | grep -qx "$OFFSITE_REMOTE:"; then
+  rclone copy "$ARCHIVE" "$OFFSITE_REMOTE:$OFFSITE_PATH/archive" --quiet
+  rclone sync "$DAILY"   "$OFFSITE_REMOTE:$OFFSITE_PATH/latest"  --quiet
+  log "Offsite-Kopie nach $OFFSITE_REMOTE:$OFFSITE_PATH aktualisiert"
+else
+  log "Kein rclone-Remote '$OFFSITE_REMOTE' – nur lokales Backup (siehe README)"
+fi
+
+(( n_err == 0 ))
