@@ -1,14 +1,11 @@
 # PubliBike Data Pipeline
 
-An automated pipeline that archives real-time availability at every PubliBike Velospot station in Switzerland every five minutes. A Python scraper on a hardened Oracle Cloud server stores the open GBFS feed in SQLite. The archive supports analysis of urban mobility patterns, footfall proxies, weather effects and the impact of offline marketing.
-
+An automated pipeline that archives real-time availability at every PubliBike Velospot station in Switzerland every five minutes.
 ---
 
 ## Why this exists
 
-The public PubliBike API (`api.publibike.ch/v1/public/...`) went quiet after PubliBike moved to its new "Velospot" platform in spring 2026: every endpoint now returns empty lists. The live data still exists, but only in the official **GBFS 2.3 feed `velospot`** published by the Swiss Federal Office of Energy on [sharedmobility.ch](https://sharedmobility.ch).
-
-That feed shows only the current state. This project turns it into a **continuous historical time series**, which is the part nobody else keeps.
+Because I'm a Publibike heavy user :)
 
 ## Features
 
